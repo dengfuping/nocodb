@@ -26,7 +26,7 @@
     "obfuscate:build:publish": "pnpm run build:obfuscate && pnpm publish .",
     "registerIntegrations": "node build-utils/registerIntegrations.js",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "start": "pnpm run watch:run",
+    "start": "pnpm run watch:run:mysql",
     "start:prod": "node docker/main",
     "lint": "eslint \"src/**/*.ts\" --fix",
     "test": "jest --runInBand --forceExit --passWithNoTests",
