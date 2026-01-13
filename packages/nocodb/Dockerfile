@@ -1,3 +1,6 @@
+# Multi-architecture support: linux/amd64, linux/arm64, linux/arm/v7
+# Note: Uses Docker BuildKit features (--platform, --link) which are supported by default
+
 ###########
 # Litestream Builder
 ###########
