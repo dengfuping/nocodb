@@ -63,18 +63,48 @@ export class JobsService implements OnModuleInit {
       const workerCount = await JobsRedis.workerCount();
       const localWorkerPaused = await this.jobsQueue.isPaused(true);
 
+      console.log('[JobsService] toggleQueue check:', {
+        NC_WORKER_CONTAINER: process.env.NC_WORKER_CONTAINER,
+        workerCount,
+        localWorkerPaused,
+      });
+
       // if there is no worker and primary instance queue is paused, resume it
       // if there is any worker and primary instance queue is not paused, pause it
       if (workerCount === 0 && localWorkerPaused) {
+        console.log('[JobsService] Resuming local queue (no workers)');
         await this.jobsQueue.resume(true);
       } else if (workerCount > 0 && !localWorkerPaused) {
+        console.log('[JobsService] Pausing local queue (workers exist)');
         await this.jobsQueue.pause(true);
       }
+    } else {
+      console.log('[JobsService] toggleQueue skipped:', {
+        NC_WORKER_CONTAINER: process.env.NC_WORKER_CONTAINER,
+      });
     }
   }
 
   async add(name: string, data: any, options?: JobOptions) {
-    await this.toggleQueue();
+    console.log('[JobsService] add() called:', { name, hasOptions: !!options });
+    try {
+      console.log('[JobsService] Calling toggleQueue()...');
+      await this.toggleQueue();
+      console.log('[JobsService] toggleQueue() completed');
+
+      // 检查队列状态
+      const isPaused = await this.jobsQueue.isPaused(true);
+      const workerCount = await JobsRedis.workerCount();
+      console.log('[JobsService] Queue status before add:', {
+        jobName: name,
+        isPaused,
+        workerCount,
+        NC_WORKER_CONTAINER: process.env.NC_WORKER_CONTAINER,
+      });
+    } catch (error) {
+      console.error('[JobsService] Error in toggleQueue or status check:', error);
+      throw error;
+    }
 
     const context = {
       workspace_id: RootScopes.ROOT,
@@ -82,45 +112,60 @@ export class JobsService implements OnModuleInit {
       ...(data?.context || {}),
     };
 
+    console.log('[JobsService] Processing job metadata...', {
+      jobName: name,
+      hasJobId: !!options?.jobId,
+      skipStoring: SKIP_STORING_JOB_META.includes(name as JobTypes),
+    });
+
     let jobData;
 
     if (options?.jobId) {
+      console.log('[JobsService] Checking for existing job:', options.jobId);
       const existingJob = await Job.get(context, options.jobId);
       if (existingJob) {
+        console.log('[JobsService] Found existing job:', existingJob.id);
         jobData = existingJob;
 
         if (existingJob.status !== JobStatus.WAITING) {
+          console.log('[JobsService] Updating job status to WAITING');
           await Job.update(context, existingJob.id, {
             status: JobStatus.WAITING,
           });
         }
       } else {
+        console.log('[JobsService] No existing job found, creating new one');
         if (SKIP_STORING_JOB_META.includes(name as JobTypes)) {
           jobData = {
             id: options.jobId,
           };
         } else {
+          console.log('[JobsService] Inserting job metadata to database');
           jobData = await Job.insert(context, {
             id: `${options.jobId}`,
             job: name,
             status: JobStatus.WAITING,
             fk_user_id: data?.user?.id,
           });
+          console.log('[JobsService] Job metadata inserted:', jobData.id);
         }
       }
     }
 
     if (!jobData) {
+      console.log('[JobsService] No jobData yet, creating new job metadata');
       if (SKIP_STORING_JOB_META.includes(name as JobTypes)) {
         jobData = {
           id: await Noco.ncMeta.genNanoid(MetaTable.JOBS),
         };
       } else {
+        console.log('[JobsService] Inserting new job metadata to database');
         jobData = await Job.insert(context, {
           job: name,
           status: JobStatus.WAITING,
           fk_user_id: data?.user?.id,
         });
+        console.log('[JobsService] New job metadata inserted:', jobData.id);
       }
     }
 
@@ -134,20 +179,48 @@ export class JobsService implements OnModuleInit {
       data._jobVersion = JobVersions[name];
     }
 
-    const job = await this.jobsQueue.add(data, {
+    console.log('[JobsService] About to add job to BullMQ queue:', {
       jobId: jobData.id,
-      removeOnFail: 1000,
-      ...options,
+      jobName: name,
+      queueName: this.jobsQueue.name,
+    });
+
+    let job;
+    try {
+      job = await this.jobsQueue.add(data, {
+        jobId: jobData.id,
+        removeOnFail: 1000,
+        ...options,
+      });
+      console.log('[JobsService] Job added to BullMQ queue successfully');
+    } catch (error) {
+      console.error('[JobsService] Error adding job to BullMQ queue:', error);
+      console.error('[JobsService] Error stack:', error.stack);
+      throw error;
+    }
+
+    console.log('[JobsService] Job added to BullMQ queue:', {
+      jobId: job.id,
+      jobName: name,
+      queueName: this.jobsQueue.name,
+      isPaused: await this.jobsQueue.isPaused(true),
     });
 
     return job;
   }
 
-  async jobStatus(jobId: string) {
+  async jobStatus(jobId: string): Promise<{ state: string; progress: any } | null> {
     const job = await this.jobsQueue.getJob(jobId);
     if (job) {
-      return await job.getState();
+      const state = await job.getState();
+      const progress = await job.progress();
+      // 确保 state 是字符串，如果为 undefined 则返回 'unknown'
+      return {
+        state: state || 'unknown',
+        progress: progress || null,
+      };
     }
+    return null;
   }
 
   async jobList() {

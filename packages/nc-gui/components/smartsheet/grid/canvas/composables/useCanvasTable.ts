@@ -10,6 +10,7 @@ import {
   isVirtualCol,
   ncHasProperties,
 } from 'nocodb-sdk'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 import type { ButtonType, ColumnType, FormulaType, TableType, UserType, ViewType } from 'nocodb-sdk'
 import type { WritableComputedRef } from '@vue/reactivity'
 import { SpriteLoader } from '../loaders/SpriteLoader'
@@ -77,6 +78,7 @@ export function useCanvasTable({
   groupByColumns,
   fetchMissingGroupChunks,
   getDataCache,
+  oceanbaseAIGenerationState,
 }: {
   rowHeightEnum?: Ref<number | undefined>
   cachedRows: Ref<Map<number, Row>>
@@ -171,6 +173,7 @@ export function useCanvasTable({
     selectedRows: ComputedRef<Array<Row>>
     isRowSortRequiredRows: ComputedRef<Array<Row>>
   }
+  oceanbaseAIGenerationState?: (rowId: string, columnId: string) => any
 }) {
   const { metas, getMeta, getPartialMeta } = useMetas()
   const { getBaseRoles } = useBases()
@@ -520,9 +523,11 @@ export function useCanvasTable({
       const column = columns.value[selection.value.start.col]
       const field = column?.columnObj
       if (!field) return { enabled: false, disabled: false }
+      const isOceanbaseAIField = isOceanbaseAI(field)
+      const isAIField = isAIPromptCol(field) || isAiButton(field)
       return {
-        enabled: isAIPromptCol(field) || isAiButton(field),
-        disabled: !(field?.colOptions as ButtonType)?.fk_integration_id,
+        enabled: isOceanbaseAIField || isAIField,
+        disabled: isOceanbaseAIField ? false : !(field?.colOptions as ButtonType)?.fk_integration_id,
       }
     }
 
@@ -851,6 +856,7 @@ export function useCanvasTable({
     hasEditPermission: isDataEditAllowed,
     setCursor,
     attachmentCellDropOver,
+    oceanbaseAIGenerationState,
   })
 
   const { canvasRef, renderCanvas, colResizeHoveredColIds } = useCanvasRender({

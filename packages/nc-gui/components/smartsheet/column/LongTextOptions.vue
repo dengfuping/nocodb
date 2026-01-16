@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { type ColumnType, UITypes, UITypesName, isAIPromptCol, substituteColumnIdWithAliasInPrompt } from 'nocodb-sdk'
+import FieldAiConfig from './oceanbase-ai-config/FieldAiConfig.vue'
 
 const props = defineProps<{
   modelValue: any
@@ -33,6 +34,10 @@ const { isEdit, setAdditionalValidations, column, formattedData, loadData, disab
   useColumnCreateStoreOrThrow()
 
 const { isAiBetaFeaturesEnabled, aiIntegrationAvailable, generateRows } = useNocoAi()
+
+const sourceId = computed(() => {
+  return meta.value?.source_id
+})
 
 const previewRow = ref<Row>({
   row: {},
@@ -83,7 +88,10 @@ const generate = async () => {
 
   await loadViewData()
 
-  const pk = formattedData.value.length ? extractPkFromRow(unref(formattedData.value[0].row), meta.value?.columns || []) : ''
+  const pk =
+    formattedData.value.length && formattedData.value[0]?.row && meta.value?.columns
+      ? extractPkFromRow(unref(formattedData.value[0].row), meta.value.columns)
+      : ''
 
   if (!formattedData.value.length || !pk) {
     message.error('Include at least 1 sample record in table to generate')
@@ -120,7 +128,7 @@ const generate = async () => {
 
 const isPromptEnabled = computed(() => {
   if (isEdit.value) {
-    return isAIPromptCol(column.value) || isAiBetaFeaturesEnabled.value
+    return (column.value && isAIPromptCol(column.value)) || isAiBetaFeaturesEnabled.value
   }
 
   return isAiBetaFeaturesEnabled.value
@@ -128,12 +136,14 @@ const isPromptEnabled = computed(() => {
 
 onMounted(() => {
   // set default value
-  vModel.value.prompt_raw =
-    substituteColumnIdWithAliasInPrompt(
-      (column.value?.colOptions as Record<string, any>)?.prompt ?? '',
-      meta?.value?.columns as ColumnType[],
-      (column.value?.colOptions as Record<string, any>)?.prompt_raw,
-    ).substituted || ''
+  if (column.value && meta?.value?.columns) {
+    vModel.value.prompt_raw =
+      substituteColumnIdWithAliasInPrompt(
+        (column.value.colOptions as Record<string, any>)?.prompt ?? '',
+        meta.value.columns as ColumnType[],
+        (column.value.colOptions as Record<string, any>)?.prompt_raw,
+      ).substituted || ''
+  }
 })
 
 const validators = {
@@ -373,6 +383,10 @@ watch(isPreviewEnabled, handleDisableSubmitBtn, {
     </template>
 
     <AiIntegrationNotFound v-if="!aiIntegrationAvailable && isEnabledGenerateText && isPromptEnabled" />
+
+    <!-- Oceanbase AI Configuration -->
+    <hr class="border-nc-border-gray-medium" />
+    <FieldAiConfig v-model="vModel" :available-fields="availableFields" :source-id="sourceId" />
   </div>
 </template>
 

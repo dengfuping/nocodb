@@ -2,6 +2,9 @@
 import type { TreeProps } from 'ant-design-vue'
 import type { CheckboxChangeEvent } from 'ant-design-vue/es/checkbox/interface'
 import { fileMimeTypeList, fileMimeTypes } from './utils'
+import FieldAiConfig from './oceanbase-ai-config/FieldAiConfig.vue'
+
+const meta = inject(MetaInj)!
 
 const props = defineProps<{
   value: any
@@ -128,4 +131,12 @@ watch(searchValue, (value) => {
       </a-form-item>
     </a-col>
   </a-row>
+
+  <!-- Oceanbase AI Configuration -->
+  <hr class="border-nc-border-gray-medium" />
+  <FieldAiConfig
+    v-model="vModel"
+    :available-fields="meta?.columns?.filter((c) => c.title && !c.system && c.id !== vModel.id) || []"
+    :source-id="meta?.source_id"
+  />
 </template>

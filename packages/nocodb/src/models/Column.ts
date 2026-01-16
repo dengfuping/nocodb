@@ -24,6 +24,7 @@ import Filter from '~/models/Filter';
 import QrCodeColumn from '~/models/QrCodeColumn';
 import BarcodeColumn from '~/models/BarcodeColumn';
 import AIColumn from '~/models/AIColumn';
+import OceanbaseAIColumn from '~/models/OceanbaseAIColumn';
 import {
   ButtonColumn,
   FileReference,
@@ -152,6 +153,7 @@ export default class Column<T = any> implements ColumnType {
     if (!column.fk_model_id) NcError.badRequest('Missing model id');
 
     // TODO: fix type
+    // 注意：colOptions 不应该包含在 insertObj 中，它会在 insertColOption 中单独处理
     const insertObj = extractProps(column as any, [
       'id',
       'fk_model_id',
@@ -187,6 +189,11 @@ export default class Column<T = any> implements ColumnType {
       'description',
       'readonly',
     ]);
+
+    // 确保 colOptions 不会被插入到 COLUMNS 表中
+    if (insertObj.colOptions) {
+      delete insertObj.colOptions;
+    }
 
     if (!insertObj.column_name) {
       insertObj.column_name = column.cn;
@@ -303,6 +310,88 @@ export default class Column<T = any> implements ColumnType {
     });
 
     return col;
+  }
+
+  /**
+   * 统一处理 Oceanbase AI 配置的插入
+   */
+  private static async insertOceanbaseAIConfig<T>(
+    context: NcContext,
+    column: Partial<T> & { source_id?: string; [p: string]: any },
+    colId: string,
+    ncMeta = Noco.ncMeta,
+  ) {
+    if (column.colOptions?.aiConfig) {
+      const aiConfig = column.colOptions.aiConfig;
+      await OceanbaseAIColumn.insert(
+        context,
+        {
+          fk_model_id: column.fk_model_id,
+          fk_column_id: colId,
+          scenario_type: aiConfig.scenario_type,
+          model_key: aiConfig.model_key,
+          prompt_template: aiConfig.prompt_template,
+          source_field_id: aiConfig.source_field_id,
+          target_language: aiConfig.target_language,
+          attach_prompt: aiConfig.attach_prompt,
+          parameters: aiConfig.parameters,
+          reference_columns: aiConfig.reference_columns,
+          attachment_field_ids: aiConfig.attachment_field_ids,
+        },
+        ncMeta,
+      );
+    }
+  }
+
+  /**
+   * 统一处理 Oceanbase AI 配置的读取
+   */
+  private static async readOceanbaseAIConfig(
+    context: NcContext,
+    columnId: string,
+    res: any,
+    ncMeta = Noco.ncMeta,
+  ) {
+    const oceanbaseAIColumn = await OceanbaseAIColumn.read(
+      context,
+      columnId,
+      ncMeta,
+    );
+    if (oceanbaseAIColumn) {
+      if (!res) {
+        res = {};
+      }
+      res.aiConfig = {
+        scenario_type: oceanbaseAIColumn.scenario_type,
+        model_key: oceanbaseAIColumn.model_key,
+        prompt_template: oceanbaseAIColumn.prompt_template,
+        source_field_id: oceanbaseAIColumn.source_field_id,
+        target_language: oceanbaseAIColumn.target_language,
+        attach_prompt: oceanbaseAIColumn.attach_prompt,
+        parameters: oceanbaseAIColumn.parameters,
+        reference_columns: oceanbaseAIColumn.reference_columns,
+        attachment_field_ids: oceanbaseAIColumn.attachment_field_ids,
+      };
+    }
+    return res;
+  }
+
+  /**
+   * 统一处理 Oceanbase AI 配置的删除
+   */
+  private static async deleteOceanbaseAIConfig(
+    context: NcContext,
+    columnId: string,
+    ncMeta = Noco.ncMeta,
+  ) {
+    const oceanbaseAIColumn = await OceanbaseAIColumn.read(
+      context,
+      columnId,
+      ncMeta,
+    );
+    if (oceanbaseAIColumn) {
+      await OceanbaseAIColumn.delete(context, columnId, ncMeta);
+    }
   }
 
   private static async insertColOption<T>(
@@ -465,6 +554,8 @@ export default class Column<T = any> implements ColumnType {
 
           await SelectOption.bulkInsert(context, bulkOptions, ncMeta);
         }
+        // 处理 Oceanbase AI 配置
+        await this.insertOceanbaseAIConfig(context, column, colId, ncMeta);
         break;
       }
       case UITypes.SingleSelect: {
@@ -497,6 +588,8 @@ export default class Column<T = any> implements ColumnType {
           }
           await SelectOption.bulkInsert(context, bulkOptions, ncMeta);
         }
+        // 处理 Oceanbase AI 配置
+        await this.insertOceanbaseAIConfig(context, column, colId, ncMeta);
         break;
       }
       case UITypes.LongText: {
@@ -515,6 +608,18 @@ export default class Column<T = any> implements ColumnType {
             ncMeta,
           );
         }
+        // 处理 Oceanbase AI 配置
+        await this.insertOceanbaseAIConfig(context, column, colId, ncMeta);
+        break;
+      }
+      case UITypes.SingleLineText:
+      case UITypes.Date:
+      case UITypes.DateTime:
+      case UITypes.Number:
+      case UITypes.Rating:
+      case UITypes.Attachment: {
+        // 处理 Oceanbase AI 配置
+        await this.insertOceanbaseAIConfig(context, column, colId, ncMeta);
         break;
       }
 
@@ -597,9 +702,11 @@ export default class Column<T = any> implements ColumnType {
         break;
       case UITypes.MultiSelect:
         res = await SelectOption.read(context, this.id, ncMeta);
+        res = await Column.readOceanbaseAIConfig(context, this.id, res, ncMeta);
         break;
       case UITypes.SingleSelect:
         res = await SelectOption.read(context, this.id, ncMeta);
+        res = await Column.readOceanbaseAIConfig(context, this.id, res, ncMeta);
         break;
       case UITypes.Formula:
         res = await FormulaColumn.read(context, this.id, ncMeta);
@@ -626,11 +733,24 @@ export default class Column<T = any> implements ColumnType {
       case UITypes.Barcode:
         res = await BarcodeColumn.read(context, this.id, ncMeta);
         break;
-      case UITypes.LongText:
+      case UITypes.LongText: {
         if (this.meta?.[LongTextAiMetaProp] === true) {
           res = await AIColumn.read(context, this.id, ncMeta);
         }
+        // 读取 Oceanbase AI 配置
+        res = await Column.readOceanbaseAIConfig(context, this.id, res, ncMeta);
         break;
+      }
+      case UITypes.SingleLineText:
+      case UITypes.Date:
+      case UITypes.DateTime:
+      case UITypes.Number:
+      case UITypes.Rating:
+      case UITypes.Attachment: {
+        // 读取 Oceanbase AI 配置
+        res = await Column.readOceanbaseAIConfig(context, this.id, res, ncMeta);
+        break;
+      }
       // default:
       //   res = await DbColumn.read(this.id);
       //   break;
@@ -1345,12 +1465,43 @@ export default class Column<T = any> implements ColumnType {
         colOptionTableName = MetaTable.COL_BARCODE;
         cacheScopeName = CacheScope.COL_BARCODE;
         break;
-      case UITypes.LongText:
+      case UITypes.LongText: {
         if (col.meta?.[LongTextAiMetaProp] === true) {
           colOptionTableName = MetaTable.COL_LONG_TEXT;
           cacheScopeName = CacheScope.COL_LONG_TEXT;
         }
+        // 删除 Oceanbase AI 配置
+        const oceanbaseAIColumn = await OceanbaseAIColumn.read(
+          context,
+          col.id,
+          ncMeta,
+        );
+        if (oceanbaseAIColumn) {
+          await beforeRelatedColumnDelete?.(context, col.id);
+          await OceanbaseAIColumn.delete(context, col.id, ncMeta);
+          await afterRelatedColumnDelete?.(context, col.id);
+        }
         break;
+      }
+      case UITypes.SingleLineText:
+      case UITypes.Date:
+      case UITypes.DateTime:
+      case UITypes.Number:
+      case UITypes.Rating:
+      case UITypes.Attachment: {
+        // 删除 Oceanbase AI 配置
+        const oceanbaseAIColumn = await OceanbaseAIColumn.read(
+          context,
+          col.id,
+          ncMeta,
+        );
+        if (oceanbaseAIColumn) {
+          await beforeRelatedColumnDelete?.(context, col.id);
+          await OceanbaseAIColumn.delete(context, col.id, ncMeta);
+          await afterRelatedColumnDelete?.(context, col.id);
+        }
+        break;
+      }
     }
 
     if (colOptionTableName && cacheScopeName) {
@@ -1614,6 +1765,8 @@ export default class Column<T = any> implements ColumnType {
             `${CacheScope.COL_SELECT_OPTION}:${colId}:list`,
             CacheDelDirection.PARENT_TO_CHILD,
           );
+          // 删除 Oceanbase AI 配置（如果存在）
+          await this.deleteOceanbaseAIConfig(context, colId, ncMeta);
           break;
         }
 
@@ -1632,6 +1785,18 @@ export default class Column<T = any> implements ColumnType {
             `${CacheScope.COL_LONG_TEXT}:${colId}`,
             CacheDelDirection.CHILD_TO_PARENT,
           );
+          // 删除 Oceanbase AI 配置（如果存在）
+          await this.deleteOceanbaseAIConfig(context, colId, ncMeta);
+          break;
+        }
+        case UITypes.SingleLineText:
+        case UITypes.Date:
+        case UITypes.DateTime:
+        case UITypes.Number:
+        case UITypes.Rating:
+        case UITypes.Attachment: {
+          // 删除 Oceanbase AI 配置（如果存在）
+          await this.deleteOceanbaseAIConfig(context, colId, ncMeta);
           break;
         }
       }
@@ -1666,6 +1831,22 @@ export default class Column<T = any> implements ColumnType {
       'internal_meta', // Internal field for constraint metadata (not exposed via API)
       'readonly',
     ]);
+
+    // 确保 colOptions 和 AI 配置相关字段不会被更新到 COLUMNS 表中
+    if ((updateObj as any).colOptions) {
+      delete (updateObj as any).colOptions;
+    }
+    // 删除任何可能直接存在于 updateObj 中的 AI 配置字段
+    delete (updateObj as any).scenario_type;
+    delete (updateObj as any).model_key;
+    delete (updateObj as any).prompt_template;
+    delete (updateObj as any).source_field_id;
+    delete (updateObj as any).target_language;
+    delete (updateObj as any).attach_prompt;
+    delete (updateObj as any).parameters;
+    delete (updateObj as any).reference_columns;
+    delete (updateObj as any).attachment_field_ids;
+    delete (updateObj as any).aiConfig;
 
     if (column.validate) {
       if (typeof column.validate === 'string')
@@ -1755,6 +1936,63 @@ export default class Column<T = any> implements ColumnType {
     // insert new col options only if existing colOption meta is deleted
     if (requiredColAvail) {
       await this.insertColOption(context, column, colId, ncMeta);
+    }
+
+    // 更新 Oceanbase AI 配置
+    if (column.colOptions?.aiConfig) {
+      const aiConfig = column.colOptions.aiConfig;
+      const existingOceanbaseAIColumn = await OceanbaseAIColumn.read(
+        context,
+        colId,
+        ncMeta,
+      );
+      if (existingOceanbaseAIColumn) {
+        await OceanbaseAIColumn.update(
+          context,
+          colId,
+          {
+            scenario_type: aiConfig.scenario_type,
+            model_key: aiConfig.model_key,
+            prompt_template: aiConfig.prompt_template,
+            source_field_id: aiConfig.source_field_id,
+            target_language: aiConfig.target_language,
+            attach_prompt: aiConfig.attach_prompt,
+            parameters: aiConfig.parameters,
+            reference_columns: aiConfig.reference_columns,
+            attachment_field_ids: aiConfig.attachment_field_ids,
+          },
+          ncMeta,
+        );
+      } else {
+        // 如果不存在，则插入
+        await OceanbaseAIColumn.insert(
+          context,
+          {
+            fk_model_id: oldCol.fk_model_id,
+            fk_column_id: colId,
+            scenario_type: aiConfig.scenario_type,
+            model_key: aiConfig.model_key,
+            prompt_template: aiConfig.prompt_template,
+            source_field_id: aiConfig.source_field_id,
+            target_language: aiConfig.target_language,
+            attach_prompt: aiConfig.attach_prompt,
+            parameters: aiConfig.parameters,
+            reference_columns: aiConfig.reference_columns,
+            attachment_field_ids: aiConfig.attachment_field_ids,
+          },
+          ncMeta,
+        );
+      }
+    } else {
+      // 如果没有 AI 配置，删除现有配置
+      const existingOceanbaseAIColumn = await OceanbaseAIColumn.read(
+        context,
+        colId,
+        ncMeta,
+      );
+      if (existingOceanbaseAIColumn) {
+        await OceanbaseAIColumn.delete(context, colId, ncMeta);
+      }
     }
 
     // on column update, delete any optimised single query cache

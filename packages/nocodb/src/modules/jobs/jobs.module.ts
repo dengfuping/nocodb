@@ -29,6 +29,8 @@ import { ThumbnailGeneratorProcessor } from '~/modules/jobs/jobs/thumbnail-gener
 import { AttachmentCleanUpProcessor } from '~/modules/jobs/jobs/attachment-clean-up/attachment-clean-up';
 import { UseWorkerProcessor } from '~/modules/jobs/jobs/use-worker/use-worker.processor';
 import { AttachmentUrlUploadProcessor } from '~/modules/jobs/jobs/attachment-url-upload/attachment-url-upload.processor';
+import { OceanbaseAIGenerateProcessor } from '~/modules/jobs/jobs/oceanbase-ai-generate/oceanbase-ai-generate.processor';
+import { OceanbaseAIProgressService } from '~/services/oceanbase-ai-progress.service';
 
 // Job Processor
 import { JobsProcessor } from '~/modules/jobs/jobs.processor';
@@ -120,6 +122,8 @@ export const JobsModuleMetadata = {
     AttachmentCleanUpProcessor,
     UseWorkerProcessor,
     AttachmentUrlUploadProcessor,
+    OceanbaseAIGenerateProcessor,
+    OceanbaseAIProgressService,
 
     // Migration Jobs
     InitMigrationJobs,

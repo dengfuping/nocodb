@@ -1433,8 +1433,13 @@ export const renderSpinner = (
   startTime: number,
   speed = 1,
 ) => {
-  const currentTime = Date.now()
-  const elapsed = (currentTime - startTime) * speed
+  // 使用 performance.now() 获得更高精度的时间，确保动画流畅
+  // 注意：startTime 应该使用 performance.now() 的值，而不是 Date.now()
+  const currentTime = performance.now()
+  // 如果 startTime 是 Date.now() 的值，需要转换
+  const normalizedStartTime = startTime > 1e12 ? startTime : performance.now() - (Date.now() - startTime)
+  const elapsed = (currentTime - normalizedStartTime) * speed
+  // 使用 1000ms 作为完整旋转周期（动画时长不影响流畅度，关键是连续刷新）
   const rotation = ((elapsed % 1000) / 1000) * Math.PI * 2
   const arcLength = Math.PI * 0.75 // 3/4 of a full circle
   const lineWidth = Math.max(2, size * 0.1) // Proportional line width

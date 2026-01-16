@@ -5,6 +5,7 @@ import type { ButtonType, ColumnReqType, ColumnType, PaginatedType, TableType, V
 import { UITypes, ViewTypes, isAIPromptCol, isLinksOrLTAR, isSystemColumn, isVirtualCol } from 'nocodb-sdk'
 import { useColumnDrag } from './useColumnDrag'
 import { type CellRange, type Group, NavigateDir } from '#imports'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 
 const props = defineProps<{
   data: Row[]
@@ -909,9 +910,11 @@ const isSelectedOnlyAI = computed(() => {
   // selectedRange
   if (selectedRange.start.col === selectedRange.end.col) {
     const field = fields.value[selectedRange.start.col]
+    const isOceanbaseAIField = isOceanbaseAI(field)
+    const isAIField = isAIPromptCol(field) || isAiButton(field)
     return {
-      enabled: isAIPromptCol(field) || isAiButton(field),
-      disabled: !(field?.colOptions as ButtonType)?.fk_integration_id,
+      enabled: isOceanbaseAIField || isAIField,
+      disabled: isOceanbaseAIField ? false : !(field?.colOptions as ButtonType)?.fk_integration_id,
     }
   }
 
@@ -932,40 +935,78 @@ const generateAIBulk = async () => {
 
   if (!rows || rows.length === 0) return
 
-  let outputColumnIds = [field.id]
-
-  if (isAiButton(field)) {
-    outputColumnIds =
-      ncIsString(field.colOptions?.output_column_ids) && field.colOptions.output_column_ids.split(',').length > 0
-        ? field.colOptions.output_column_ids.split(',')
-        : []
-  }
-
   const pks = rows.map((row) => extractPkFromRow(row.row, meta.value!.columns!)).filter((pk) => pk !== null)
 
-  generatingRows.value.push(...pks)
-  generatingColumnRows.value.push(field.id)
+  // 检查是否是 Oceanbase AI 字段
+  const isOceanbaseAIField = isOceanbaseAI(field)
 
-  generatingColumns.value.push(...outputColumnIds)
+  if (isOceanbaseAIField) {
+    // 使用 Oceanbase AI 生成
+    const { generateContent } = useOceanbaseAi()
 
-  const res = await generateRows(meta.value.id, field.id, pks)
+    generatingRows.value.push(...pks)
+    generatingColumnRows.value.push(field.id)
 
-  if (res) {
-    // find rows using pk and update with generated rows
-    for (const row of res) {
-      const oldRow = dataRef.value.find(
-        (r) => extractPkFromRow(r.row, meta.value!.columns!) === extractPkFromRow(row, meta.value!.columns!),
-      )
+    try {
+      const res = await generateContent({
+        modelId: meta.value.id,
+        columnId: field.id,
+        rowIds: pks,
+      })
 
-      if (oldRow) {
-        oldRow.row = { ...oldRow.row, ...row }
+      if (res && res.length > 0 && field.title) {
+        // 更新行数据
+        for (const generatedRow of res) {
+          const oldRow = dataRef.value.find(
+            (r) => extractPkFromRow(r.row, meta.value!.columns!) === extractPkFromRow(generatedRow, meta.value!.columns!),
+          )
+
+          if (oldRow && generatedRow[field.title]) {
+            oldRow.row[field.title] = generatedRow[field.title]
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Failed to generate Oceanbase AI content:', error)
+    } finally {
+      generatingRows.value = generatingRows.value.filter((pk) => !pks.includes(pk))
+      generatingColumnRows.value = generatingColumnRows.value.filter((v) => v !== field.id)
+    }
+  } else {
+    // 使用原有的 AI 生成逻辑
+    let outputColumnIds = [field.id]
+
+    if (isAiButton(field)) {
+      outputColumnIds =
+        ncIsString(field.colOptions?.output_column_ids) && field.colOptions.output_column_ids.split(',').length > 0
+          ? field.colOptions.output_column_ids.split(',')
+          : []
+    }
+
+    generatingRows.value.push(...pks)
+    generatingColumnRows.value.push(field.id)
+
+    generatingColumns.value.push(...outputColumnIds)
+
+    const res = await generateRows(meta.value.id, field.id, pks)
+
+    if (res) {
+      // find rows using pk and update with generated rows
+      for (const row of res) {
+        const oldRow = dataRef.value.find(
+          (r) => extractPkFromRow(r.row, meta.value!.columns!) === extractPkFromRow(row, meta.value!.columns!),
+        )
+
+        if (oldRow) {
+          oldRow.row = { ...oldRow.row, ...row }
+        }
       }
     }
-  }
 
-  generatingRows.value = generatingRows.value.filter((pk) => !pks.includes(pk))
-  generatingColumnRows.value = generatingColumnRows.value.filter((v) => v !== field.id)
-  generatingColumns.value = generatingColumns.value.filter((v) => !outputColumnIds?.includes(v))
+    generatingRows.value = generatingRows.value.filter((pk) => !pks.includes(pk))
+    generatingColumnRows.value = generatingColumnRows.value.filter((v) => v !== field.id)
+    generatingColumns.value = generatingColumns.value.filter((v) => !outputColumnIds?.includes(v))
+  }
 }
 
 const selectColumn = (columnId: string) => {
@@ -1574,7 +1615,98 @@ onMounted(() => {
 
 // #Listeners
 
-const smartsheetEvents = async (event: SmartsheetStoreEvents, payload: any) => {
+const smartsheetEvents = async (event: SmartsheetStoreEvents | string, payload: any) => {
+  // 处理统计请求
+  if (event === 'request-regenerate-stats') {
+    const { columnId, modelId } = payload
+    if (!columnId || !modelId || !meta.value?.columns) return
+
+    const field = fields.value.find((f) => f.id === columnId)
+    if (!field || !isOceanbaseAI(field)) return
+
+    // 统计空单元格和已填充单元格
+    const totalRows = dataRef.value.length
+    let emptyRows = 0
+    let filledRows = 0
+
+    dataRef.value.forEach((row) => {
+      const value = row.row[field.title!]
+      const isEmpty = value === null || value === undefined || value === ''
+      if (isEmpty) {
+        emptyRows++
+      } else {
+        filledRows++
+      }
+    })
+
+    // 通过事件总线返回统计数据
+    ;(eventBus as any).emit('regenerate-stats-response', {
+      columnId,
+      modelId,
+      totalRows,
+      emptyRows,
+      filledRows,
+    })
+    return
+  }
+
+  // 处理列头菜单触发的整列 AI 生成
+  if (event === 'generate-column-ai') {
+    const { columnId, modelId, mode = 'generateAll' } = payload
+    if (!columnId || !modelId || !meta.value?.columns) return
+
+    const field = fields.value.find((f) => f.id === columnId)
+    if (!field || !isOceanbaseAI(field)) return
+
+    // 根据模式过滤行
+    let rowsToGenerate = dataRef.value
+    if (mode === 'fillEmpty') {
+      rowsToGenerate = dataRef.value.filter((row) => {
+        const value = row.row[field.title!]
+        return value === null || value === undefined || value === ''
+      })
+    }
+
+    // 获取行的主键
+    const pks = rowsToGenerate
+      .map((row) => extractPkFromRow(row.row, meta.value!.columns!))
+      .filter((pk) => pk !== null) as string[]
+
+    if (pks.length === 0) return
+
+    generatingRows.value.push(...pks)
+    generatingColumnRows.value.push(field.id)
+
+    try {
+      const { generateContent } = useOceanbaseAi()
+      const res = await generateContent({
+        modelId,
+        columnId,
+        rowIds: pks,
+      })
+
+      if (res && res.length > 0 && field.title) {
+        // 更新行数据
+        for (const generatedRow of res) {
+          const oldRow = rowsToGenerate.find(
+            (r) => extractPkFromRow(r.row, meta.value!.columns!) === extractPkFromRow(generatedRow, meta.value!.columns!),
+          )
+
+          if (oldRow && generatedRow[field.title]) {
+            oldRow.row[field.title] = generatedRow[field.title]
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Failed to generate column AI content:', error)
+      message.error('Failed to generate AI content')
+    } finally {
+      generatingRows.value = generatingRows.value.filter((pk) => !pks.includes(pk))
+      generatingColumnRows.value = generatingColumnRows.value.filter((v) => v !== field.id)
+    }
+    return
+  }
+
   if (event === SmartsheetStoreEvents.FIELD_ADD) {
     columnOrder.value = payload
     addColumnDropdown.value = true
@@ -3006,6 +3138,39 @@ onKeyStroke('ArrowDown', onDown)
       @apply flex h-auto;
     }
     &.active-cell {
+      // 效果 1: 单元格选中时（非编辑状态），自动扩展高度以显示完整内容
+      // 只在选中且未编辑时生效
+      &:not(:has(input:focus)):not(:has(textarea:focus)) {
+        // 增加行高以显示更多内容
+        min-height: auto !important;
+        height: auto !important;
+
+        :deep(.clamped-text) {
+          -webkit-line-clamp: unset !important;
+          line-clamp: unset !important;
+          display: block !important;
+          overflow: visible !important;
+          max-height: none !important;
+          white-space: normal !important;
+        }
+
+        // 确保单元格内容可以完全显示
+        :deep(.nc-cell) {
+          min-height: auto !important;
+          height: auto !important;
+
+          a.nc-cell-field-link {
+            @apply !text-brand-500;
+
+            &:hover,
+            .nc-cell-field {
+              @apply !text-brand-500;
+            }
+          }
+        }
+      }
+
+      // 编辑状态下的样式保持不变
       :deep(.nc-cell) {
         a.nc-cell-field-link {
           @apply !text-nc-content-brand;
@@ -3219,6 +3384,18 @@ onKeyStroke('ArrowDown', onDown)
 }
 
 .nc-grid-row {
+  // 当行中有选中的单元格（非编辑状态）时，自动调整行高
+  &.has-active-cell {
+    height: auto !important;
+    min-height: auto !important;
+
+    td.active-cell:not(:has(input:focus)):not(:has(textarea:focus)) {
+      height: auto !important;
+      min-height: auto !important;
+      vertical-align: top !important;
+    }
+  }
+
   td.nc-grid-cell.column-filtered.active {
     @apply !bg-nc-bg-green-dark;
 

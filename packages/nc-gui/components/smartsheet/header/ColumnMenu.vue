@@ -16,7 +16,9 @@ import {
   partialUpdateAllowedTypes,
   readonlyMetaAllowedTypes,
 } from 'nocodb-sdk'
+import OceanbaseAIRegenerateModal from './OceanbaseAIRegenerateModal.vue'
 import { SmartsheetStoreEvents } from '#imports'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 
 const props = defineProps<{ virtual?: boolean; isOpen: boolean; isHiddenCol?: boolean; column: ColumnType }>()
 
@@ -67,7 +69,50 @@ const { fieldsToGroupBy, groupByLimit } = useViewGroupByOrThrow()
 
 const { isUIAllowed, isMetaReadOnly, isDataReadOnly } = useRoles()
 
-const isLoading = ref<'' | 'hideOrShow' | 'setDisplay'>('')
+const { isTableAndFieldPermissionsEnabled } = usePermissions()
+
+const isLoading = ref<'' | 'hideOrShow' | 'setDisplay' | 'generateAI'>('')
+
+const isGeneratingAI = computed(() => isLoading.value === 'generateAI')
+
+const isOceanbaseAIColumn = computed(() => column.value && isOceanbaseAI(column.value))
+
+// 重新生成对话框状态
+const showRegenerateModal = ref(false)
+
+// 计算空单元格和已填充单元格的数量
+const regenerateStats = ref({ totalRows: 0, emptyRows: 0, filledRows: 0 })
+
+// 监听统计响应的事件处理函数
+const handleStatsResponse = (event: string, payload: any) => {
+  if (event === 'regenerate-stats-response' && payload.columnId === column.value?.id) {
+    regenerateStats.value = {
+      totalRows: payload.totalRows || 0,
+      emptyRows: payload.emptyRows || 0,
+      filledRows: payload.filledRows || 0,
+    }
+  }
+}
+
+// 监听事件总线
+watch(
+  () => showRegenerateModal.value,
+  (isOpen) => {
+    if (isOpen) {
+      // 打开对话框时请求统计数据
+      eventBus.on(handleStatsResponse)
+      // 延迟一下，确保事件监听器已注册
+      nextTick(() => {
+        ;(eventBus as any).emit('request-regenerate-stats', {
+          columnId: column.value?.id,
+          modelId: meta.value?.id,
+        })
+      })
+    } else {
+      eventBus.off(handleStatsResponse)
+    }
+  },
+)
 
 const setAsDisplayValue = async () => {
   isLoading.value = 'setDisplay'
@@ -605,6 +650,48 @@ const onDeleteColumn = () => {
   // if any of the above events are emitted, then reload the data
   if (isFilterRemoved || isSortRemoved) eventBus.emit(SmartsheetStoreEvents.DATA_RELOAD)
 }
+
+// 打开重新生成对话框
+const openRegenerateModal = () => {
+  if (!column.value?.id || !meta.value?.id || !isOceanbaseAIColumn.value) return
+
+  isOpen.value = false
+  showRegenerateModal.value = true
+
+  // 请求统计数据
+  ;(eventBus as any).emit('request-regenerate-stats', {
+    columnId: column.value.id,
+    modelId: meta.value.id,
+  })
+}
+
+// 处理重新生成确认
+const handleRegenerateConfirm = (mode: 'fillEmpty' | 'generateAll') => {
+  if (!column.value?.id || !meta.value?.id || !isOceanbaseAIColumn.value) return
+
+  isLoading.value = 'generateAI'
+  showRegenerateModal.value = false
+
+  try {
+    // 通过事件总线通知表格组件生成整列数据
+    ;(eventBus as any).emit('generate-column-ai', {
+      columnId: column.value.id,
+      modelId: meta.value.id,
+      mode, // 'fillEmpty' 或 'generateAll'
+    })
+
+    // 触发数据重新加载
+    reloadDataHook?.trigger()
+    reloadRowTrigger?.trigger()
+
+    $e('a:column:generate-ai')
+  } catch (error) {
+    console.error('Failed to generate column AI content:', error)
+    message.error(t('msg.error.aiGenerationFailed'))
+  } finally {
+    isLoading.value = ''
+  }
+}
 </script>
 
 <template>
@@ -822,6 +909,30 @@ const onDeleteColumn = () => {
         </div>
       </NcMenuItem>
     </NcTooltip>
+
+    <!-- Oceanbase AI 生成选项 -->
+    <template v-if="isOceanbaseAIColumn && !isPublic && isUIAllowed('dataEdit') && !isDataReadOnly">
+      <NcDivider />
+      <NcMenuItem :disabled="isLocked || isGeneratingAI" @click="openRegenerateModal">
+        <div class="nc-column-generate-ai nc-header-menu-item">
+          <GeneralLoader v-if="isGeneratingAI" size="regular" />
+          <GeneralIcon v-else icon="ncAutoAwesome" class="opacity-80 !w-4.25 !h-4.25" />
+          <!-- Generate All -->
+          {{ $t('labels.generateAll') }}
+        </div>
+      </NcMenuItem>
+    </template>
+
+    <!-- Oceanbase AI 重新生成对话框 -->
+    <OceanbaseAIRegenerateModal
+      v-if="isOceanbaseAIColumn && column"
+      v-model:visible="showRegenerateModal"
+      :column="column"
+      :total-rows="regenerateStats.totalRows"
+      :empty-rows="regenerateStats.emptyRows"
+      :filled-rows="regenerateStats.filledRows"
+      @confirm="handleRegenerateConfirm"
+    />
 
     <template v-if="!isExpandedForm">
       <NcDivider v-if="!isLinksOrLTAR(column) || column.colOptions.type !== RelationTypes.BELONGS_TO" />

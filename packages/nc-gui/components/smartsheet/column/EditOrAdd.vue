@@ -1325,6 +1325,10 @@ const unique = computed({
         <SmartsheetColumnQrCodeOptions v-if="formState.uidt === UITypes.QrCode" v-model="formState" />
         <SmartsheetColumnBarcodeOptions v-if="formState.uidt === UITypes.Barcode" v-model="formState" />
         <SmartsheetColumnCurrencyOptions v-if="formState.uidt === UITypes.Currency" v-model:value="formState" />
+        <SmartsheetColumnSingleLineTextOptions
+          v-if="formState.uidt === UITypes.SingleLineText"
+          v-model="formState"
+        />
         <SmartsheetColumnLongTextOptions
           v-if="formState.uidt === UITypes.LongText"
           v-model="formState"

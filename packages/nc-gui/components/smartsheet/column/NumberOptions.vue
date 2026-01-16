@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ColumnHelper, UITypes } from 'nocodb-sdk'
+import FieldAiConfig from './oceanbase-ai-config/FieldAiConfig.vue'
+
+const meta = inject(MetaInj)!
 
 const props = defineProps<{
   value: any
@@ -26,4 +29,12 @@ const { isSystem } = useColumnCreateStoreOrThrow()
       </NcSwitch>
     </div>
   </a-form-item>
+
+  <!-- Oceanbase AI Configuration -->
+  <hr class="border-nc-border-gray-medium" />
+  <FieldAiConfig
+    v-model="vModel"
+    :available-fields="meta?.columns?.filter((c) => c.title && !c.system && c.id !== vModel.id) || []"
+    :source-id="meta?.source_id"
+  />
 </template>

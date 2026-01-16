@@ -32,6 +32,13 @@ export const AIPrompt = 'AIPrompt'
 
 export const LongTextAiMetaProp = _LongTextAiMetaProp
 
+/**
+ * 检查字段是否配置了 Oceanbase AI
+ */
+export const isOceanbaseAI = (column: ColumnType): boolean => {
+  return !!(column.colOptions as any)?.aiConfig?.scenario_type
+}
+
 const uiTypes: UiTypesType[] = [
   {
     name: AIButton,

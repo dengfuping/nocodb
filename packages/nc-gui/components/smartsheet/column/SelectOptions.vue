@@ -2,6 +2,7 @@
 import Draggable from 'vuedraggable'
 import { type SelectOptionsType, UITypes } from 'nocodb-sdk'
 import InfiniteLoading from 'v3-infinite-loading'
+import FieldAiConfig from './oceanbase-ai-config/FieldAiConfig.vue'
 
 interface Option {
   color: string
@@ -798,6 +799,14 @@ if (!isKanbanStack.value) {
         </NcButton>
       </NcTooltip>
     </div>
+
+    <!-- Oceanbase AI Configuration -->
+    <hr class="border-nc-border-gray-medium" />
+    <FieldAiConfig
+      v-model="vModel"
+      :available-fields="meta?.columns?.filter((c) => c.title && !c.system && c.id !== vModel.id) || []"
+      :source-id="meta?.source_id"
+    />
   </div>
 </template>
 

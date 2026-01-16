@@ -7,11 +7,11 @@ import {
 import { Job as BullJob } from 'bull';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Logger } from '@nestjs/common';
-import type { JobTypes } from '~/interface/Jobs';
 import {
   JobEvents,
   JOBS_QUEUE,
   JobStatus,
+  JobTypes,
   SKIP_STORING_JOB_META,
 } from '~/interface/Jobs';
 import { Job } from '~/models';
@@ -157,6 +157,7 @@ export class JobsEventService {
       return;
     }
 
+    // 其他任务类型，更新状态但不删除
     Job.update(
       {
         workspace_id: RootScopes.ROOT,

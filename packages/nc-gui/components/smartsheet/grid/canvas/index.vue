@@ -37,6 +37,7 @@ import { CanvasElement, ElementTypes } from './utils/CanvasElement'
 import AddNewRowMenu from './components/AddNewRowMenu.vue'
 import GroupContextMenu from './components/GroupHeaderMenu.vue'
 import type { Row } from '#imports'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 
 const props = defineProps<{
   totalRows: number
@@ -253,6 +254,7 @@ const { isMobileMode, isAddNewRecordGridMode, setAddNewRecordGridMode, appInfo }
 const route = useRoute()
 const { $e } = useNuxtApp()
 const { t } = useI18n()
+const { api } = useApi()
 const tooltipStore = useTooltipStore()
 const { targetReference, placement } = storeToRefs(tooltipStore)
 const tooltipRef = ref()
@@ -261,6 +263,27 @@ const { floatingStyles } = useFloating(targetReference, tooltipRef, {
   middleware: [offset(8), flip(), shift({ padding: 5 })],
 })
 const { tryShowTooltip, hideTooltip } = tooltipStore
+
+// Oceanbase AI 相关
+const { generateContent: generateOceanbaseAIContent, getJobStatus } = useOceanbaseAi()
+
+// 多单元格生成状态管理
+// cellKey = `${rowId}-${columnId}`
+interface OceanbaseAIGenerationState {
+  status: 'generating' | 'completed' | 'error'
+  startTime: number
+  jobId?: string // 异步任务的 jobId
+  pollingInterval?: number // 轮询定时器 ID
+  isCallingAPI?: boolean // 是否正在调用 generate 接口
+}
+
+const oceanbaseAIGenerationStates = ref<Map<string, OceanbaseAIGenerationState>>(new Map())
+
+// 获取单元格的生成状态
+const getCellGenerationState = (rowId: string, columnId: string): OceanbaseAIGenerationState | undefined => {
+  const cellKey = `${rowId}-${columnId}`
+  return oceanbaseAIGenerationStates.value.get(cellKey)
+}
 
 let selectedRowInfo: { index: number | null | undefined; isSelectionStarted: boolean; path: Array<number> } = {
   index: null,
@@ -365,6 +388,9 @@ const {
   rowColouringBorderWidth,
   isRecordSelected,
   isViewOperationsAllowed,
+
+  // Cell position helper
+  getCellPosition,
 } = useCanvasTable({
   rowHeightEnum,
   cachedRows,
@@ -401,6 +427,7 @@ const {
   groupByColumns,
   fetchMissingGroupChunks,
   getDataCache,
+  oceanbaseAIGenerationState: getCellGenerationState,
 })
 
 const activeCursor = ref<CursorType>('auto')
@@ -525,6 +552,315 @@ const editEnabledCellPosition = computed(() => {
     left: `${left + (isClamped.value.isStuck && editEnabled.value?.fixed ? -1 : 0)}px`,
   }
 })
+
+// 计算 activeCell 的位置（用于显示 AI button）
+const activeCellPosition = computed(() => {
+  // 优先使用 editEnabled 的位置（如果正在编辑）
+  if (editEnabled.value) {
+    const editColumn = columns.value.find((col) => col.id === editEnabled.value.column.id)
+    if (editColumn) {
+      const position = getCellPosition(editColumn, editEnabled.value.rowIndex, editEnabled.value.path || [])
+      return {
+        top: `${position.y}px`,
+        left: `${position.x + position.width + 4}px`, // 定位在右侧
+        width: 'auto',
+        height: `${position.height}px`,
+        position: 'absolute',
+      }
+    }
+  }
+
+  // 否则使用 activeCell 的位置
+  if (
+    !activeCell.value ||
+    activeCell.value.row === undefined ||
+    activeCell.value.column === undefined ||
+    activeCell.value.row < 0 ||
+    activeCell.value.column < 0
+  ) {
+    return null
+  }
+
+  const column = columns.value[activeCell.value.column]
+  if (!column) return null
+
+  const dataCache = getDataCache(activeCell.value.path)
+  const row = dataCache.cachedRows.value.get(activeCell.value.row)
+  if (!row) return null
+
+  const position = getCellPosition(column, activeCell.value.row, activeCell.value.path || [])
+
+  return {
+    top: `${position.y}px`,
+    left: `${position.x + position.width + 4}px`, // 定位在右侧
+    width: 'auto',
+    height: `${position.height}px`,
+    position: 'absolute',
+  }
+})
+
+// 判断 activeCell 是否是 oceanbase ai 列
+const isActiveCellOceanbaseAI = computed(() => {
+  // 如果正在编辑，检查编辑的列是否是 oceanbase ai
+  if (editEnabled.value) {
+    const isOceanbaseAICol = isOceanbaseAI(editEnabled.value.column)
+    if (!isOceanbaseAICol) return false
+    
+    // 如果当前单元格正在生成，则不显示按钮
+    const pk = extractPkFromRow(editEnabled.value.row.row, meta.value?.columns as ColumnType[])
+    if (pk) {
+      const state = getCellGenerationState(pk, editEnabled.value.column.id)
+      if (state?.status === 'generating') {
+        return false
+      }
+    }
+    return true
+  }
+
+  // 否则检查 activeCell 的列
+  if (!activeCell.value || activeCell.value.column === undefined || activeCell.value.column < 0) {
+    return false
+  }
+
+  const column = columns.value[activeCell.value.column]
+  if (!column || !isOceanbaseAI(column.columnObj)) {
+    return false
+  }
+
+  // 如果当前单元格正在生成，则不显示按钮
+  const dataCache = getDataCache(activeCell.value.path)
+  const row = dataCache.cachedRows.value.get(activeCell.value.row)
+  if (row && meta.value?.columns) {
+    const pk = extractPkFromRow(row.row, meta.value.columns as ColumnType[])
+    if (pk) {
+      const state = getCellGenerationState(pk, column.columnObj.id)
+      if (state?.status === 'generating') {
+        return false
+      }
+    }
+  }
+
+  return true
+})
+
+// 获取当前活动单元格的生成状态
+const activeCellGenerationState = computed(() => {
+  if (!meta.value?.id) return undefined
+
+  let column: CanvasGridColumn | undefined
+  let row: Row | undefined
+
+  // 优先使用编辑模式下的单元格信息
+  if (editEnabled.value) {
+    column = columns.value.find((col) => col.id === editEnabled.value.column.id)
+    row = editEnabled.value.row
+  } else if (activeCell.value && activeCell.value.row !== undefined && activeCell.value.column !== undefined) {
+    column = columns.value[activeCell.value.column]
+    const dataCache = getDataCache(activeCell.value.path)
+    row = dataCache.cachedRows.value.get(activeCell.value.row)
+  }
+
+  if (!column?.columnObj?.id || !row) return undefined
+
+  const pk = extractPkFromRow(row.row, meta.value.columns as ColumnType[])
+  if (!pk) return undefined
+
+  return getCellGenerationState(pk, column.columnObj.id)
+})
+
+// 判断当前活动单元格是否正在调用 generate 接口
+const isActiveCellCallingAPI = computed(() => {
+  const state = activeCellGenerationState.value
+  return state?.isCallingAPI === true
+})
+
+// 判断是否禁用 AI button
+const isDisabledOceanbaseAIButton = computed(() => {
+  return isActiveCellCallingAPI.value || isPublicView.value || !isUIAllowed('dataEdit') || isDataReadOnly.value
+})
+
+// 处理 Oceanbase AI 生成
+const handleOceanbaseAIGenerate = async () => {
+  if (!meta.value?.id) return
+
+  let column: CanvasGridColumn | undefined
+  let row: Row | undefined
+  let rowIndex: number
+  let path: Array<number>
+
+  // 优先使用编辑模式下的单元格信息
+  if (editEnabled.value) {
+    column = columns.value.find((col) => col.id === editEnabled.value.column.id)
+    row = editEnabled.value.row
+    rowIndex = editEnabled.value.rowIndex
+    path = editEnabled.value.path || []
+  } else if (activeCell.value && activeCell.value.row !== undefined && activeCell.value.column !== undefined) {
+    column = columns.value[activeCell.value.column]
+    const dataCache = getDataCache(activeCell.value.path)
+    row = dataCache.cachedRows.value.get(activeCell.value.row)
+    rowIndex = activeCell.value.row
+    path = activeCell.value.path || []
+  } else {
+    return
+  }
+
+  if (!column?.columnObj?.id || !row) return
+
+  const pk = extractPkFromRow(row.row, meta.value.columns as ColumnType[])
+  if (!pk) return
+
+  const cellKey = `${pk}-${column.columnObj.id}`
+
+  // 如果已经在生成中，则直接返回
+  const existingState = oceanbaseAIGenerationStates.value.get(cellKey)
+  if (existingState && existingState.status === 'generating') {
+    return
+  }
+
+  // 创建新的生成任务（初始状态为 generating，等待接口返回）
+  // 使用 performance.now() 获得更高精度的时间，确保动画流畅
+  const generationState: OceanbaseAIGenerationState = {
+    status: 'generating',
+    startTime: performance.now(),
+    isCallingAPI: true, // 标记正在调用接口
+  }
+
+  oceanbaseAIGenerationStates.value.set(cellKey, generationState)
+  triggerRefreshCanvas()
+
+  try {
+    // 调用接口，返回 jobId 和状态
+    const res = await generateOceanbaseAIContent({
+      modelId: meta.value.id,
+      columnId: column.columnObj.id,
+      rowIds: [pk],
+    })
+
+    // 接口返回后，取消 isCallingAPI 标记
+    generationState.isCallingAPI = false
+    triggerRefreshCanvas()
+
+    // 接口返回成功，更新状态并开始轮询
+    if (res?.jobId) {
+      generationState.jobId = res.jobId
+      // 开始轮询任务状态
+      const pollJobStatus = async () => {
+        try {
+          const jobStatus = await getJobStatus(res.jobId)
+          
+          if (jobStatus.status === 'completed' || jobStatus.status === 'unknown') {
+            // 任务完成（或状态未知，可能是已完成但被移除），需要重新从服务器加载行数据
+            try {
+              // 使用 API 直接读取行数据
+              const currentMeta = meta.value
+              const currentView = view.value
+              const pkColumn = currentMeta?.columns?.find((c) => (c as ColumnType).pk)
+              if (pkColumn && pkColumn.title && currentMeta && currentView && currentMeta.id && currentView.id) {
+                const metaData = await getMeta(currentMeta.id)
+                const baseId = metaData?.base_id || (route.params.baseId as string)
+                if (baseId) {
+                  // 使用主键查询单行数据
+                  // 使用正确的过滤器格式：fk_column_id 和 comparison_op
+                  const filter = [
+                    {
+                      fk_column_id: pkColumn.id,
+                      comparison_op: 'eq',
+                      value: pk,
+                    },
+                  ]
+                  console.log('[Canvas] Querying row with filter:', filter)
+                  const response = await api.dbViewRow.list('noco', baseId, currentMeta.id, currentView.id, {
+                    filterArrJson: JSON.stringify(filter),
+                    limit: 1,
+                  } as any)
+
+                  if (response && response.list && response.list.length > 0 && column.columnObj.title) {
+                    const updatedRowData = response.list[0]
+                    console.log('[Canvas] Reloaded single row from API, new value:', updatedRowData[column.columnObj.title])
+
+                    // 更新缓存中的行数据
+                    const dataCache = getDataCache(path)
+                    // 更新整个 row 对象，确保所有字段都是最新的
+                    Object.assign(row.row, updatedRowData)
+                    dataCache.cachedRows.value.set(rowIndex, row)
+
+                    // 如果在编辑模式下，更新编辑中的值
+                    if (editEnabled.value && editEnabled.value.row.rowMeta.rowId === row.rowMeta.rowId) {
+                      Object.assign(editEnabled.value.row.row, updatedRowData)
+                    }
+
+                    // 触发画布刷新以显示新数据
+                    triggerRefreshCanvas()
+                  } else {
+                    console.warn('[Canvas] Failed to reload row data, response:', response)
+                  }
+                }
+              }
+            } catch (reloadError: any) {
+              console.error('Failed to reload row data after AI generation:', reloadError)
+              // 即使重新加载失败，也标记为完成（数据可能已经更新）
+            }
+            
+            // 标记为完成
+            generationState.status = 'completed'
+            if (generationState.pollingInterval) {
+              clearInterval(generationState.pollingInterval)
+              generationState.pollingInterval = undefined
+            }
+            setTimeout(() => {
+              oceanbaseAIGenerationStates.value.delete(cellKey)
+              triggerRefreshCanvas()
+            }, 500)
+          } else if (jobStatus.status === 'failed' || jobStatus.status === 'error') {
+            // 任务失败
+            console.error('AI generation job failed:', jobStatus.error)
+            message.error(jobStatus.error || t('msg.error.aiGenerationFailed'))
+            generationState.status = 'error'
+            if (generationState.pollingInterval) {
+              clearInterval(generationState.pollingInterval)
+              generationState.pollingInterval = undefined
+            }
+            setTimeout(() => {
+              oceanbaseAIGenerationStates.value.delete(cellKey)
+              triggerRefreshCanvas()
+            }, 2000)
+          } else {
+            // 任务仍在进行中（waiting, active, delayed 等），继续轮询
+            // 状态保持为 'generating'
+          }
+        } catch (error: any) {
+          console.error('Failed to poll job status:', error)
+          // 轮询失败，但继续尝试
+        }
+      }
+
+      // 立即检查一次状态
+      await pollJobStatus()
+      
+      // 设置定时轮询（每 1 秒检查一次，实现实时更新）
+      generationState.pollingInterval = window.setInterval(pollJobStatus, 1000)
+    } else {
+      // 接口返回异常
+      throw new Error('No jobId returned from API')
+    }
+  } catch (error: any) {
+    console.error('Failed to generate Oceanbase AI content:', error)
+    message.error(t('msg.error.aiGenerationFailed'))
+
+    // 标记为错误
+    generationState.status = 'error'
+    if (generationState.pollingInterval) {
+      clearInterval(generationState.pollingInterval)
+      generationState.pollingInterval = undefined
+    }
+    setTimeout(() => {
+      oceanbaseAIGenerationStates.value.delete(cellKey)
+      triggerRefreshCanvas()
+    }, 2000) // 2秒后清除错误状态
+  } finally {
+    triggerRefreshCanvas()
+  }
+}
 
 const totalHeight = computed(() => {
   const additionalPadding = removeInlineAddRecord.value ? 412 : 256
@@ -711,6 +1047,41 @@ function onActiveCellChanged() {
   calculateSlices()
   requestAnimationFrame(triggerRefreshCanvas)
 }
+
+// 检查是否有正在生成中的单元格
+const hasGeneratingCells = computed(() => {
+  for (const state of oceanbaseAIGenerationStates.value.values()) {
+    if (state.status === 'generating') {
+      return true
+    }
+  }
+  return false
+})
+
+// 持续刷新 canvas 的动画帧 ID
+let animationFrameId: number | null = null
+
+// 当有正在生成中的单元格时，持续刷新 canvas 以确保动画流畅
+watch(hasGeneratingCells, (hasGenerating) => {
+  if (hasGenerating) {
+    // 开始持续刷新
+    const animate = () => {
+      triggerRefreshCanvas()
+      if (hasGeneratingCells.value) {
+        animationFrameId = requestAnimationFrame(animate)
+      } else {
+        animationFrameId = null
+      }
+    }
+    animationFrameId = requestAnimationFrame(animate)
+  } else {
+    // 停止刷新
+    if (animationFrameId !== null) {
+      cancelAnimationFrame(animationFrameId)
+      animationFrameId = null
+    }
+  }
+}, { immediate: true })
 
 const onNewRecordToGridClick = (path: Array<number> = []) => {
   if (showRecordPlanLimitExceededModal()) return
@@ -2530,7 +2901,7 @@ watch(
   },
 )
 
-const smartsheetEvents = async (event: SmartsheetStoreEvents, payload) => {
+const smartsheetEvents = async (event: SmartsheetStoreEvents | string, payload: any) => {
   if (event === SmartsheetStoreEvents.CLEAR_NEW_ROW) {
     selection.value.clear()
     activeCell.value.row = -1
@@ -2541,6 +2912,353 @@ const smartsheetEvents = async (event: SmartsheetStoreEvents, payload) => {
     // This event is triggered when a field is updated
     calculateSlices()
     requestAnimationFrame(triggerRefreshCanvas)
+  } else if (event === 'request-regenerate-stats') {
+    // 处理统计请求
+    const { columnId, modelId } = payload
+    if (!columnId || !modelId || !meta.value?.columns) return
+
+    const column = columns.value.find((col) => col.columnObj?.id === columnId)
+    if (!column || !isOceanbaseAI(column.columnObj)) return
+
+    // 获取所有行的主键和值
+    const allRows: Array<{ pk: string; row: Row; rowIndex: number; path: Array<number>; isEmpty: boolean }> = []
+
+    // 遍历所有数据缓存，收集所有行的主键和值
+    const collectRows = (_path: Array<number> = []) => {
+      const dataCache = getDataCache(_path)
+      dataCache.cachedRows.value.forEach((row, rowIndex) => {
+        const pk = extractPkFromRow(row.row, meta.value!.columns!)
+        if (pk) {
+          const value = row.row[column.columnObj.title!]
+          const isEmpty = value === null || value === undefined || value === ''
+          allRows.push({ pk, row, rowIndex, path: _path, isEmpty })
+        }
+      })
+    }
+
+    // 如果是分组视图，需要遍历所有组
+    if (isGroupBy.value) {
+      const traverseGroups = (groups: Map<number, CanvasGroup>, parentPath: Array<number> = []) => {
+        for (const [, group] of groups) {
+          if (group.path) {
+            // 叶子组，收集行
+            collectRows(group.path)
+          } else if (group.groups) {
+            // 非叶子组，递归遍历
+            traverseGroups(group.groups, group.path || parentPath)
+          }
+        }
+      }
+      traverseGroups(cachedGroups.value)
+    } else {
+      collectRows()
+    }
+
+    const totalRows = allRows.length
+    const emptyRows = allRows.filter((r) => r.isEmpty).length
+    const filledRows = totalRows - emptyRows
+
+    // 通过事件总线返回统计数据
+    ;(eventBus as any).emit('regenerate-stats-response', {
+      columnId,
+      modelId,
+      totalRows,
+      emptyRows,
+      filledRows,
+    })
+  } else if (event === 'generate-column-ai') {
+    // 处理列头菜单触发的整列 AI 生成
+    const { columnId, modelId, mode = 'generateAll' } = payload
+    if (!columnId || !modelId || !meta.value?.columns) return
+
+    const column = columns.value.find((col) => col.columnObj?.id === columnId)
+    if (!column || !isOceanbaseAI(column.columnObj)) return
+
+    // 获取所有行的主键
+    const allPks: string[] = []
+    const allRows: Array<{ pk: string; row: Row; rowIndex: number; path: Array<number>; isEmpty: boolean }> = []
+
+    // 遍历所有数据缓存，收集所有行的主键
+    const collectRows = (_path: Array<number> = []) => {
+      const dataCache = getDataCache(_path)
+      dataCache.cachedRows.value.forEach((row, rowIndex) => {
+        const pk = extractPkFromRow(row.row, meta.value!.columns!)
+        if (pk) {
+          const value = row.row[column.columnObj.title!]
+          const isEmpty = value === null || value === undefined || value === ''
+          allPks.push(pk)
+          allRows.push({ pk, row, rowIndex, path: _path, isEmpty })
+        }
+      })
+    }
+
+    // 如果是分组视图，需要遍历所有组
+    if (isGroupBy.value) {
+      const traverseGroups = (groups: Map<number, CanvasGroup>, parentPath: Array<number> = []) => {
+        for (const [, group] of groups) {
+          if (group.path) {
+            // 叶子组，收集行
+            collectRows(group.path)
+          } else if (group.groups) {
+            // 非叶子组，递归遍历
+            traverseGroups(group.groups, group.path || parentPath)
+          }
+        }
+      }
+      traverseGroups(cachedGroups.value)
+    } else {
+      collectRows()
+    }
+
+    // 根据模式过滤行
+    const rowsToGenerate = mode === 'fillEmpty' ? allRows.filter((r) => r.isEmpty) : allRows
+    const pksToGenerate = rowsToGenerate.map((r) => r.pk)
+
+    if (pksToGenerate.length === 0) return
+
+    // 为所有单元格设置生成状态
+    rowsToGenerate.forEach(({ pk }) => {
+      const cellKey = `${pk}-${columnId}`
+      oceanbaseAIGenerationStates.value.set(cellKey, {
+        status: 'generating',
+        startTime: performance.now(),
+        isCallingAPI: true, // 标记正在调用接口
+      })
+    })
+    triggerRefreshCanvas()
+
+    try {
+      // 调用接口，返回 jobId 和状态
+      const res = await generateOceanbaseAIContent({
+        modelId,
+        columnId,
+        rowIds: pksToGenerate,
+      })
+
+      // 接口返回后，取消所有单元格的 isCallingAPI 标记
+      rowsToGenerate.forEach(({ pk }) => {
+        const cellKey = `${pk}-${columnId}`
+        const state = oceanbaseAIGenerationStates.value.get(cellKey)
+        if (state) {
+          state.isCallingAPI = false
+        }
+      })
+      triggerRefreshCanvas()
+
+      // 接口返回成功，开始轮询任务状态
+      if (res?.jobId) {
+        // 为所有单元格设置 jobId
+        rowsToGenerate.forEach(({ pk }) => {
+          const cellKey = `${pk}-${columnId}`
+          const state = oceanbaseAIGenerationStates.value.get(cellKey)
+          if (state) {
+            state.jobId = res.jobId
+          }
+        })
+
+        // 辅助函数：更新已完成的行数据
+        const updateCompletedRows = async (
+          completedRowIds: string[],
+        ): Promise<void> => {
+          const currentMeta = meta.value
+          const currentView = view.value
+          const pkColumn = currentMeta?.columns?.find((c) => (c as ColumnType).pk)
+
+          if (
+            !pkColumn?.title ||
+            !currentMeta?.id ||
+            !currentView?.id ||
+            !column.columnObj.title
+          ) {
+            return
+          }
+
+          try {
+            const metaData = await getMeta(currentMeta.id)
+            const baseId = metaData?.base_id || (route.params.baseId as string)
+            if (!baseId) return
+
+            const completedRowIdSet = new Set(completedRowIds)
+
+            // 找出需要更新的行（已完成但前端状态还在生成中）
+            const rowsToUpdate = rowsToGenerate.filter(({ pk }) => {
+              if (!completedRowIdSet.has(pk)) return false
+              const cellKey = `${pk}-${columnId}`
+              const state = oceanbaseAIGenerationStates.value.get(cellKey)
+              return state?.status === 'generating'
+            })
+
+            if (rowsToUpdate.length === 0) return
+
+            // 批量查询已更新的行数据
+            const pkValues = rowsToUpdate.map((r) => r.pk)
+            const filter = [
+              {
+                fk_column_id: pkColumn.id,
+                comparison_op: 'in',
+                value: pkValues.join(','),
+              },
+            ]
+
+            const response = await api.dbViewRow.list(
+              'noco',
+              baseId,
+              currentMeta.id,
+              currentView.id,
+              {
+                filterArrJson: JSON.stringify(filter),
+                limit: rowsToUpdate.length,
+              } as any,
+            )
+
+            if (!response?.list) return
+
+            // 更新行数据并标记为完成
+            rowsToUpdate.forEach(({ pk, row, rowIndex, path }) => {
+              const pkCol = currentMeta.columns?.find((c) => (c as ColumnType).pk)
+              if (!pkCol) return
+
+              const updatedRowData = response.list.find((r: any) => {
+                const updatedPk = String(r[pkCol.title || ''] || '')
+                return updatedPk === pk
+              })
+
+              if (!updatedRowData) return
+
+              // 更新行数据
+              Object.assign(row.row, updatedRowData)
+              const dataCache = getDataCache(path)
+              dataCache.cachedRows.value.set(rowIndex, row)
+
+              // 标记为完成（不清除轮询定时器，因为其他行可能还在处理中）
+              const cellKey = `${pk}-${columnId}`
+              const state = oceanbaseAIGenerationStates.value.get(cellKey)
+              if (state) {
+                state.status = 'completed'
+                state.isCallingAPI = false
+                setTimeout(() => {
+                  oceanbaseAIGenerationStates.value.delete(cellKey)
+                  triggerRefreshCanvas()
+                }, 500)
+              }
+
+              triggerRefreshCanvas()
+            })
+          } catch (error: any) {
+            console.error('[Canvas] Failed to update completed rows:', error)
+          }
+        }
+
+        // 辅助函数：清理所有行的状态并清除轮询定时器
+        const cleanupAllRows = (
+          finalStatus: 'completed' | 'error',
+          clearPollingInterval = true,
+        ): void => {
+          let sharedPollingInterval: number | undefined
+
+          rowsToGenerate.forEach(({ pk }) => {
+            const cellKey = `${pk}-${columnId}`
+            const state = oceanbaseAIGenerationStates.value.get(cellKey)
+            if (state) {
+              if (state.pollingInterval && !sharedPollingInterval) {
+                sharedPollingInterval = state.pollingInterval
+              }
+              if (state.status === 'generating' || finalStatus === 'error') {
+                state.status = finalStatus
+                state.isCallingAPI = false
+                state.pollingInterval = undefined
+                setTimeout(() => {
+                  oceanbaseAIGenerationStates.value.delete(cellKey)
+                  triggerRefreshCanvas()
+                }, finalStatus === 'error' ? 2000 : 500)
+              }
+            }
+          })
+
+          if (clearPollingInterval && sharedPollingInterval) {
+            clearInterval(sharedPollingInterval)
+          }
+        }
+
+        // 开始轮询任务状态，实时检查哪些行已经更新
+        const pollJobStatus = async () => {
+          try {
+            const jobStatus = await getJobStatus(res.jobId)
+
+            // 更新已完成的行数据
+            if (
+              jobStatus.progress?.completedRowIds &&
+              jobStatus.progress.completedRowIds.length > 0
+            ) {
+              await updateCompletedRows(jobStatus.progress.completedRowIds)
+            }
+
+            // 判断任务是否真正完成：基于进度信息
+            const isAllRowsCompleted =
+              jobStatus.progress?.total &&
+              jobStatus.progress?.completed !== undefined &&
+              jobStatus.progress.completed >= jobStatus.progress.total
+
+            const isFailed =
+              jobStatus.status === 'failed' || jobStatus.status === 'error'
+
+            // 如果所有行都完成或任务失败，清理状态并停止轮询
+            if (isAllRowsCompleted || isFailed) {
+              if (isFailed) {
+                message.error(
+                  jobStatus.error || t('msg.error.aiGenerationFailed'),
+                )
+              }
+              cleanupAllRows(isFailed ? 'error' : 'completed', true)
+            }
+            // 否则继续轮询（即使状态是 'completed' 或 'unknown'，只要还有行未完成）
+          } catch (error: any) {
+            console.error('[Canvas] Failed to poll job status:', error)
+            // 轮询失败，但继续尝试
+          }
+        }
+
+        // 立即检查一次状态
+        await pollJobStatus()
+
+        // 设置定时轮询（每 1 秒检查一次，实现实时更新）
+        const pollingInterval = window.setInterval(pollJobStatus, 1000)
+        // 为所有单元格设置轮询定时器 ID
+        rowsToGenerate.forEach(({ pk }) => {
+          const cellKey = `${pk}-${columnId}`
+          const state = oceanbaseAIGenerationStates.value.get(cellKey)
+          if (state) {
+            state.pollingInterval = pollingInterval
+          }
+        })
+      } else {
+        // 接口返回异常
+        throw new Error('No jobId returned from API')
+      }
+    } catch (error: any) {
+      console.error('[Canvas] Failed to generate column AI content:', error)
+      message.error(t('msg.error.aiGenerationFailed'))
+
+      // 标记所有单元格为错误
+      rowsToGenerate.forEach(({ pk }) => {
+        const cellKey = `${pk}-${columnId}`
+        const state = oceanbaseAIGenerationStates.value.get(cellKey)
+        if (state) {
+          state.status = 'error'
+          state.isCallingAPI = false
+          if (state.pollingInterval) {
+            clearInterval(state.pollingInterval)
+            state.pollingInterval = undefined
+          }
+          setTimeout(() => {
+            oceanbaseAIGenerationStates.value.delete(cellKey)
+            triggerRefreshCanvas()
+          }, 2000)
+        }
+      })
+    } finally {
+      triggerRefreshCanvas()
+    }
   }
 }
 
@@ -2881,6 +3599,32 @@ watch(
           </template>
         </NcDropdown>
         <div class="absolute pointer-events-none inset-0">
+          <!-- Oceanbase AI Button Overlay -->
+          <div
+            v-if="isActiveCellOceanbaseAI && activeCellPosition"
+            :style="activeCellPosition"
+            class="nc-canvas-oceanbase-ai-button-overlay pointer-events-auto flex items-center justify-end pr-1"
+          >
+            <NcTooltip>
+              <template #title>
+                {{ $t('tooltip.oceanbaseAiGenerate') }}
+              </template>
+              <NcButton
+                type="secondary"
+                size="small"
+                icon-only
+                class="nc-cell-oceanbase-ai-button"
+                :loading="isActiveCellCallingAPI"
+                :disabled="isDisabledOceanbaseAIButton"
+                @click.stop="handleOceanbaseAIGenerate"
+              >
+                <template #icon>
+                  <GeneralIcon icon="ncAutoAwesome" class="h-4 w-4" />
+                </template>
+              </NcButton>
+            </NcTooltip>
+          </div>
+
           <div
             v-if="editEnabled?.row"
             :key="editEnabled?.rowIndex"

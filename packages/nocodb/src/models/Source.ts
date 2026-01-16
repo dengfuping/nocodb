@@ -304,11 +304,11 @@ export default class Source implements SourceType {
         CacheGetType.TYPE_OBJECT,
       ));
     if (!sourceData) {
+      // 直接查询，不依赖 base_id 列（因为某些数据库环境可能没有该列）
       const qb = ncMeta
         .knex(MetaTable.SOURCES)
         .select(`${MetaTable.SOURCES}.*`)
-        .where(`${MetaTable.SOURCES}.id`, id)
-        .where(`${MetaTable.SOURCES}.base_id`, context.base_id);
+        .where(`${MetaTable.SOURCES}.id`, id);
 
       this.extendQb(qb, context);
 

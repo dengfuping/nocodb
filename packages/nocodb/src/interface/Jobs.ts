@@ -62,6 +62,7 @@ export enum JobTypes {
   ResumeWorkflow = 'resume-workflow',
   TestWorkflowNode = 'test-workflow-node',
   HeartbeatWorkflow = 'heartbeat-workflow',
+  OceanbaseAIGenerate = 'oceanbase-ai-generate',
 }
 
 export const SKIP_STORING_JOB_META = [
@@ -81,6 +82,7 @@ export const SKIP_STORING_JOB_META = [
   JobTypes.WorkflowResumeSchedule,
   JobTypes.ResumeWorkflow,
   JobTypes.HeartbeatWorkflow,
+  JobTypes.OceanbaseAIGenerate, // 不持久化到数据库，只使用 BullMQ
 ];
 
 export enum JobStatus {

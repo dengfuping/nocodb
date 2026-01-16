@@ -1,5 +1,6 @@
 import { type ColumnType } from 'nocodb-sdk'
 import type { PropType } from '@vue/runtime-core'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 
 export const renderIcon = (column: ColumnType, abstractType: any) => {
   if (isPrimaryKey(column)) {
@@ -20,6 +21,9 @@ export const renderIcon = (column: ColumnType, abstractType: any) => {
     return iconMap.cellSingleSelect
   } else if (isBoolean(column, abstractType)) {
     return iconMap.cellCheckbox
+  } else if (isOceanbaseAI(column)) {
+    // 优先检查 Oceanbase AI 字段
+    return iconMap.cellAi
   } else if (isAI(column)) {
     return iconMap.cellAi
   } else if (isTextArea(column)) {

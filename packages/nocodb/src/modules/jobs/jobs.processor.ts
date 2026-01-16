@@ -40,16 +40,31 @@ export class JobsProcessor {
   async process(job: Job<JobData>) {
     const { jobName } = job.data;
 
+    console.log('[JobsProcessor] Processing job:', {
+      id: job.id,
+      name: jobName,
+      data: job.data,
+    });
+
     if (!this.jobsMap.jobs[jobName]) {
       this.logger.error(`Job not found for ${jobName}`);
+      console.error('[JobsProcessor] Job not found in map:', jobName);
       await this.requeue(job);
       return;
     }
 
     const { this: processor, fn = 'job' } = this.jobsMap.jobs[jobName];
 
+    console.log('[JobsProcessor] Found processor:', {
+      jobName,
+      processorType: processor?.constructor?.name,
+      methodName: fn,
+      hasMethod: !!processor[fn],
+    });
+
     if (!processor[fn]) {
       this.logger.error(`Job function not found for ${jobName}`);
+      console.error('[JobsProcessor] Method not found:', { jobName, fn });
       await this.requeue(job);
       return;
     }
@@ -90,10 +105,26 @@ export class JobsProcessor {
       }
     }, 10 * 60 * 1000);
     try {
+      console.log('[JobsProcessor] Calling processor method:', {
+        jobName,
+        method: fn,
+        jobId: job.id,
+      });
       const result = await processor[fn](job);
+      console.log('[JobsProcessor] Job completed successfully:', {
+        jobName,
+        jobId: job.id,
+        resultLength: Array.isArray(result) ? result.length : 'N/A',
+      });
       return result;
     } catch (e) {
       this.logger.error(`Error processing job ${jobName}`, e);
+      console.error('[JobsProcessor] Job failed:', {
+        jobName,
+        jobId: job.id,
+        error: e.message,
+        stack: e.stack,
+      });
       throw e;
     } finally {
       const localRunning = LOCAL_JOB_COUNT_MAP.get(jobName)!;

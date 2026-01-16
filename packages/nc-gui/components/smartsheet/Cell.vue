@@ -2,6 +2,7 @@
 import type { ColumnType } from 'nocodb-sdk'
 import { isSystemColumn } from 'nocodb-sdk'
 import { NavigateDir } from '#imports'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 
 interface Props {
   column: ColumnType
@@ -104,6 +105,7 @@ const isCanvasInjected = inject(IsCanvasInjectionInj, false)
 
 onBeforeUnmount(() => {
   if (!isCanvasInjected) return
+  if (!column.value.title) return
   if (currentRow.value.oldRow?.[column.value.title] === currentRow.value.row?.[column.value.title]) return
   currentRow.value.rowMeta.changed = false
   emitSave()
@@ -187,6 +189,8 @@ const isPrimaryCol = computed(() => isPrimary(column.value))
 const isPrimaryKeyCol = computed(() => isPrimaryKey(column.value))
 
 const cellType = computed(() => {
+  // 优先检查 Oceanbase AI 字段
+  if (isOceanbaseAI(column.value)) return 'oceanbaseAi'
   if (isAI(column.value)) return 'ai'
   if (isTextArea(column.value)) return 'textarea'
   if (isGeoData(column.value)) return 'geoData'
@@ -338,6 +342,7 @@ const cellClassName = computed(() => {
         </NcTooltip>
       </div>
       <CellNull v-else-if="showNullComponent" />
+      <CellOceanbaseAI v-else-if="cellType === 'oceanbaseAi'" v-model="vModel" @save="emitSave" />
       <CellAI v-else-if="cellType === 'ai'" v-model="vModel" @save="emitSave" />
       <CellTextArea v-else-if="cellType === 'textarea'" v-model="vModel" :virtual="props.virtual" />
 

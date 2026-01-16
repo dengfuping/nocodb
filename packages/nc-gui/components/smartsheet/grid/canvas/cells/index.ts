@@ -1,4 +1,5 @@
 import { type ColumnType, type TableType, UITypes, type UserType, type ViewType, isAIPromptCol } from 'nocodb-sdk'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 import { renderSingleLineText, renderSpinner, roundedRect } from '../utils/canvas'
 import type { ActionManager } from '../loaders/ActionManager'
 import type { ImageWindowLoader } from '../loaders/ImageLoader'
@@ -62,6 +63,7 @@ export function useGridCellHandler(params: {
   hasEditPermission: ComputedRef<boolean>
   setCursor: SetCursorType
   attachmentCellDropOver: Ref<AttachmentCellDropOverType | null>
+  oceanbaseAIGenerationState?: (rowId: string, columnId: string) => any
 }) {
   const isPublic = inject(IsPublicInj, ref(false))
 
@@ -243,6 +245,15 @@ export function useGridCellHandler(params: {
 
     const cellRenderStore = getCellRenderStore(`${column.id}-${pk}`)
 
+    // 检查 Oceanbase AI 生成状态（在右上角显示，不占据空间）
+    const oceanbaseAIGenerationState = params.oceanbaseAIGenerationState?.(pk, column.id!)
+    let shouldRenderAILoading = false
+    let aiLoadingStartTime: number | undefined
+    if (oceanbaseAIGenerationState && oceanbaseAIGenerationState.status === 'generating' && isOceanbaseAI(column)) {
+      aiLoadingStartTime = oceanbaseAIGenerationState.startTime
+      shouldRenderAILoading = !!aiLoadingStartTime
+    }
+
     if (actionManager?.isCellUpdating(pk, column.id!) && !isAIPromptCol(column) && !isButton(column)) {
       return renderSingleLineText(ctx, {
         x: x + padding,
@@ -366,9 +377,17 @@ export function useGridCellHandler(params: {
         })
       }
 
+      // 在右上角绘制 AI 生成状态指示器（不占据空间）
+      if (shouldRenderAILoading && aiLoadingStartTime) {
+        const spinnerSize = 12
+        const spinnerX = x + width - spinnerSize - 4 // 右上角，留 4px 边距
+        const spinnerY = y + 4 // 顶部，留 4px 边距
+        renderSpinner(ctx, spinnerX, spinnerY, spinnerSize, '#3366FF', aiLoadingStartTime, 1.5)
+      }
+
       return cellRendered
     } else {
-      return renderSingleLineText(ctx, {
+      const rendered = renderSingleLineText(ctx, {
         x: x + padding,
         y,
         text: value?.toString() ?? '',
@@ -378,6 +397,16 @@ export function useGridCellHandler(params: {
         py: padding,
         cellRenderStore,
       })
+
+      // 在右上角绘制 AI 生成状态指示器（不占据空间）
+      if (shouldRenderAILoading && aiLoadingStartTime) {
+        const spinnerSize = 12
+        const spinnerX = x + width - spinnerSize - 4 // 右上角，留 4px 边距
+        const spinnerY = y + 4 // 顶部，留 4px 边距
+        renderSpinner(ctx, spinnerX, spinnerY, spinnerSize, '#3366FF', aiLoadingStartTime, 1.5)
+      }
+
+      return rendered
     }
   }
 

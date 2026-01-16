@@ -124,6 +124,7 @@ import { DataAliasController } from '~/controllers/data-alias.controller';
 import { DataTableController } from '~/controllers/data-table.controller';
 import { DatasController } from '~/controllers/datas.controller';
 import { IntegrationsController } from '~/controllers/integrations.controller';
+import { OceanbaseAIController } from '~/controllers/oceanbase-ai.controller';
 import { OldDatasController } from '~/controllers/old-datas/old-datas.controller';
 import { OldDatasService } from '~/controllers/old-datas/old-datas.service';
 import { PublicDatasController } from '~/controllers/public-datas.controller';
@@ -142,6 +143,9 @@ import { DataTableService } from '~/services/data-table.service';
 import { DatasService } from '~/services/datas.service';
 import { FormulaColumnTypeChanger } from '~/services/formula-column-type-changer.service';
 import { IntegrationsService } from '~/services/integrations.service';
+import { OceanbaseAIService } from '~/services/oceanbase-ai.service';
+import { OceanbaseAIModelService } from '~/services/oceanbase-ai-model.service';
+import { AIDataService } from '~/services/ai-data.service';
 import { PublicDatasExportService } from '~/services/public-datas-export.service';
 import { PublicDatasService } from '~/services/public-datas.service';
 import { BasesV3Service } from '~/services/v3/bases-v3.service';
@@ -232,6 +236,7 @@ export const nocoModuleMetadata = {
           JobsMetaController,
           IntegrationsController,
           InternalController,
+          OceanbaseAIController,
 
           // MCP
           McpController,
@@ -318,6 +323,9 @@ export const nocoModuleMetadata = {
     ExtensionsService,
     JobsMetaService,
     IntegrationsService,
+    OceanbaseAIService,
+    OceanbaseAIModelService,
+    AIDataService,
     BasesV3Service,
     TablesV3Service,
     ColumnsV3Service,
@@ -407,6 +415,7 @@ export const nocoModuleMetadata = {
     ViewRowColorService,
     ViewRowColorV3Service,
     DependencyService,
+    AIDataService,
 
     /* Datas */
     DatasService,

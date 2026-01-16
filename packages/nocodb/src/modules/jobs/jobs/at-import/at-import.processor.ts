@@ -1765,7 +1765,7 @@ export class AtImportProcessor {
             gallery: {
               title: viewName,
               description: viewDescription,
-            },
+            } as any,
             user: syncDB.user,
             req,
           });
@@ -1916,7 +1916,7 @@ export class AtImportProcessor {
                 grid: {
                   title: viewName,
                   description: viewDescription,
-                },
+                } as any,
                 req,
               },
             );

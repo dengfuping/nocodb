@@ -2580,6 +2580,7 @@ const headerFilteredOrSortedClass = (colId: string) => {
                         'selected-row': row.rowMeta.selected || vSelectedAllRecords,
                         'invalid-row': row.rowMeta?.isValidationFailed || row.rowMeta?.isRowOrderUpdated,
                         'is-dragging': row.rowMeta?.rowIndex === draggingRecord?.rowMeta?.rowIndex,
+                        'has-active-cell': activeCell.row === row.rowMeta.rowIndex && activeCell.col !== null,
                       }"
                     >
                       <td
@@ -3359,6 +3360,39 @@ const headerFilteredOrSortedClass = (colId: string) => {
       @apply flex h-auto;
     }
     &.active-cell {
+      // 效果 1: 单元格选中时（非编辑状态），自动扩展高度以显示完整内容
+      // 只在选中且未编辑时生效
+      &:not(:has(input:focus)):not(:has(textarea:focus)) {
+        // 增加行高以显示更多内容
+        min-height: auto !important;
+        height: auto !important;
+
+        :deep(.clamped-text) {
+          -webkit-line-clamp: unset !important;
+          line-clamp: unset !important;
+          display: block !important;
+          overflow: visible !important;
+          max-height: none !important;
+          white-space: normal !important;
+        }
+
+        // 确保单元格内容可以完全显示
+        :deep(.nc-cell) {
+          min-height: auto !important;
+          height: auto !important;
+
+          a.nc-cell-field-link {
+            @apply !text-brand-500;
+
+            &:hover,
+            .nc-cell-field {
+              @apply !text-brand-500;
+            }
+          }
+        }
+      }
+
+      // 编辑状态下的样式保持不变
       :deep(.nc-cell) {
         a.nc-cell-field-link {
           @apply !text-nc-content-brand;
@@ -3608,6 +3642,18 @@ const headerFilteredOrSortedClass = (colId: string) => {
 }
 
 .nc-grid-row {
+  // 当行中有选中的单元格（非编辑状态）时，自动调整行高
+  &.has-active-cell {
+    height: auto !important;
+    min-height: auto !important;
+
+    td.active-cell:not(:has(input:focus)):not(:has(textarea:focus)) {
+      height: auto !important;
+      min-height: auto !important;
+      vertical-align: top !important;
+    }
+  }
+
   td.nc-grid-cell.column-filtered.active {
     @apply !bg-nc-bg-green-dark;
 

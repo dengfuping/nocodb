@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { PermissionEntity, PermissionKey, type TableType, type ViewType, isAIPromptCol, isLinksOrLTAR } from 'nocodb-sdk'
+import { isOceanbaseAI } from '~/utils/columnUtils'
 import type { CellRange } from '../../../../../composables/useMultiSelect/cellRange'
 import type { ActionManager } from '../loaders/ActionManager'
 const props = defineProps<{
@@ -93,6 +94,7 @@ const { isMobileMode } = useGlobal()
 const { paste } = usePaste()
 const { meta } = useSmartsheetStoreOrThrow()
 const metaInj = inject(MetaInj, ref())
+const { generateContent } = useOceanbaseAi()
 
 // Computed States
 const hasEditPermission = computed(() => isUIAllowed('dataEdit'))
@@ -229,15 +231,47 @@ const execBulkAction = async (path: Array<number>) => {
     }))
     .filter((row) => row.pk !== null)
 
-  await actionManager.value.executeButtonAction(
-    pks.map((r) => r.pk),
-    column,
-    {
-      row: pks.map((r) => r.row),
-      isAiPromptCol: isAIPromptCol(column?.columnObj),
-      path: contextMenuPath.value,
-    },
-  )
+  // 检查是否是 Oceanbase AI 字段
+  const isOceanbaseAIField = isOceanbaseAI(field)
+
+  if (isOceanbaseAIField) {
+    // 使用 Oceanbase AI 生成
+    const rowIds = pks.map((r) => r.pk as string)
+
+    try {
+      const res = await generateContent({
+        modelId: meta.value?.id as string,
+        columnId: field.id,
+        rowIds,
+      })
+
+      if (res && res.length > 0 && field.title) {
+        const dataCache = getDataCache(path)
+        // 更新行数据
+        res.forEach((generatedRow, i) => {
+          const row = dataCache.cachedRows.value.get(rows[i]?.rowMeta?.rowIndex)
+          if (row && generatedRow[field.title!]) {
+            row.row[field.title!] = generatedRow[field.title!]
+            dataCache.cachedRows.value.set(rows[i]?.rowMeta?.rowIndex, row)
+          }
+        })
+      }
+    } catch (error) {
+      console.error('Failed to generate Oceanbase AI content:', error)
+      message.error('Failed to generate AI content')
+    }
+  } else {
+    // 使用原有的 AI 生成逻辑
+    await actionManager.value.executeButtonAction(
+      pks.map((r) => r.pk as string),
+      column,
+      {
+        row: pks.map((r) => r.row),
+        isAiPromptCol: isAIPromptCol(column?.columnObj),
+        path: contextMenuPath.value,
+      },
+    )
+  }
 }
 </script>
 
@@ -459,6 +493,7 @@ const execBulkAction = async (path: Array<number>) => {
       <NcDivider v-if="contextMenuCol !== null && contextMenuRow !== null" />
     </template>
 
+    <!-- 禁用 Oceanbase AI 字段的右键生成菜单项 -->
     <NcTooltip
       v-if="
         contextMenuCol !== null &&
@@ -466,7 +501,8 @@ const execBulkAction = async (path: Array<number>) => {
         contextMenuRow !== null &&
         hasEditPermission &&
         !isDataReadOnly &&
-        isSelectionOnlyAI.enabled
+        isSelectionOnlyAI.enabled &&
+        !(columns[contextMenuCol]?.columnObj && isOceanbaseAI(columns[contextMenuCol]?.columnObj))
       "
       :disabled="!isSelectionOnlyAI.disabled"
     >

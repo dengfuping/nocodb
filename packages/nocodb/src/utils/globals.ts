@@ -14,6 +14,7 @@ export enum MetaTable {
   COL_QRCODE = 'nc_col_qrcode_v2',
   COL_BARCODE = 'nc_col_barcode_v2',
   COL_LONG_TEXT = 'nc_col_long_text_v2',
+  COL_AI = 'nc_col_ai_v2',
   FILTER_EXP = 'nc_filter_exp_v2',
   // HOOK_FILTER_EXP = 'nc_hook_filter_exp_v2',
   SORT = 'nc_sort_v2',
@@ -253,6 +254,7 @@ export enum CacheScope {
   COL_QRCODE = 'colQRCode',
   COL_BARCODE = 'colBarcode',
   COL_LONG_TEXT = 'colLongText',
+  COL_AI = 'colAi',
   FILTER_EXP = 'filterExp',
   SORT = 'sort',
   SHARED_VIEW = 'sharedView',
@@ -400,7 +402,7 @@ export const RootScopeTables = {
     // We need to clear fk_integration_id from following tables
     MetaTable.COL_BUTTON,
     MetaTable.COL_LONG_TEXT,
-
+    MetaTable.COL_AI,
     MetaTable.PRINCIPAL_ASSIGNMENTS,
   ],
   [RootScopes.BASE]: [MetaTable.PROJECT],
@@ -436,4 +438,9 @@ export enum PrincipalType {
   BOT = 'bot',
   GROUP = 'group',
   SERVICE = 'service',
+}
+
+export enum BaseVersion {
+  V1 = 1,
+  V2 = 2,
 }
